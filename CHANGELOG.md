@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.0 — 2026-12-22
+
+- Add `mtok projects` and `mtok sessions` (with `--json`) to inspect cost, token totals, and cache hit rate by `cwd` project or session ID.
+- Bump store schema to v5 to persist per-session/project aggregates alongside incremental file carry-over (`Model`, `Project`, `Session`).
+- Add `mtok statusline` for a single-line prompt/tmux/starship summary (cost, tokens, cache hit rate, quota, and budget breach indicator).
+- Add `mtok export --csv` and `mtok export --prometheus` for spreadsheet and OpenMetrics/Grafana integration.
+- Split Antigravity `Orchestrator` planning vs execution turns and inherit subagent model names from parent `invoke_subagent` calls.
+- Add aliases and built-in USD reference prices for `GPT-6.3-Astra`, `Gemini-Helium`, `Gemini-4-Neon`, `GLM-5.4`, `MiniMax-M4`, `MiniMax-M3`, `Qwen3-VL-Plus`, plus thinking-level/provider aliases for `Claude-Sonnet-5.5-Medium`, `Claude-Opus-4.6-Thinking`, `Cursor-Grok-4.6-Medium`, and `Sn-Kimi-K-3.1-Pro`.
+
 ## v0.3.7 — 2026-11-25
 
 - Read Gemini token usage from the newer `~/.gemini/antigravity-cli/brain` transcripts, not just the original `antigravity` directory. The CLI records `model` on every response; Gemini's trailing thinking-level segment (`-high`, `-medium`, ...) is stripped so sessions merge by model. Gemini now appears in the model table with its own token totals.

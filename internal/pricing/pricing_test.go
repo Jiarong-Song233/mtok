@@ -31,6 +31,18 @@ func TestBuiltinLookup(t *testing.T) {
 	if p, ok := tab.Lookup("hy4-flash"); !ok || p.Input != 0.10 || p.Output != 0.40 {
 		t.Fatalf("hy4-flash should be priced, got %+v ok=%v", p, ok)
 	}
+	if p, ok := tab.Lookup("Gemini-4-Neon"); !ok || p.Input != 3 || p.Output != 15 || p.CacheRead != 0.15 || p.CacheWrite != 2 {
+		t.Fatalf("unexpected Gemini-4-Neon price %+v ok=%v", p, ok)
+	}
+	if p, ok := tab.Lookup("Gemini-4-Hydrogen"); !ok || p.Input != 1.5 || p.Output != 7.5 || p.CacheRead != 0.075 || p.CacheWrite != 2 {
+		t.Fatalf("unexpected Gemini-4-Hydrogen price %+v ok=%v", p, ok)
+	}
+	if p, ok := tab.Lookup("GPT-6.3-Astra"); !ok || p.Input != 8 || p.Output != 40 || p.CacheRead != 0.4 || p.CacheWrite != 10 {
+		t.Fatalf("unexpected GPT-6.3-Astra price %+v ok=%v", p, ok)
+	}
+	if p, ok := tab.Lookup("Gemini-Helium"); !ok || p.Input != 2 || p.Output != 10 || p.CacheRead != 0.1 || p.CacheWrite != 2 {
+		t.Fatalf("unexpected Gemini-Helium price %+v ok=%v", p, ok)
+	}
 	if tab.Rate != 7.2 {
 		t.Fatalf("default rate %v", tab.Rate)
 	}

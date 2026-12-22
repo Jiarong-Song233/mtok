@@ -39,6 +39,9 @@ type options struct {
 	initCfg       bool
 	pricingUpdate bool
 	pricingFetch  bool
+	format        string
+	csv           bool
+	prometheus    bool
 	help          bool
 }
 
@@ -48,7 +51,7 @@ func parse(argv []string) (options, error) {
 	o := options{}
 	needsValue := map[string]bool{
 		"since": true, "until": true, "width": true, "top": true,
-		"s": true, "u": true, "w": true, "n": true,
+		"format": true, "s": true, "u": true, "w": true, "n": true, "f": true,
 	}
 	i := 0
 	for i < len(argv) {
@@ -110,6 +113,12 @@ func parse(argv []string) (options, error) {
 				o.pricingUpdate = true
 			case "fetch":
 				o.pricingFetch = true
+			case "format", "f":
+				o.format = val
+			case "csv":
+				o.csv = true
+			case "prometheus", "prom":
+				o.prometheus = true
 			case "help", "h", "?":
 				o.help = true
 			case "version", "v":
@@ -122,7 +131,8 @@ func parse(argv []string) (options, error) {
 		}
 		lower := strings.ToLower(arg)
 		switch lower {
-		case "doctor", "adapters", "config", "pricing", "quota", "schema", "version", "help", "completion":
+		case "doctor", "adapters", "config", "pricing", "quota", "schema", "version", "help", "completion",
+			"projects", "project", "sessions", "session", "statusline", "export":
 			if o.cmd == "" {
 				o.cmd = lower
 			} else if o.rangeArg == "" {

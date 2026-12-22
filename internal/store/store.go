@@ -16,15 +16,17 @@ import (
 
 // Version is bumped whenever State changes shape; an older file is discarded
 // and rebuilt from the logs.
-const Version = 4
+const Version = 5
 
 // FileState records how far a log file has been consumed.
 type FileState struct {
-	Size  int64  `json:"s"`
-	MTime int64  `json:"m"`
-	Off   int64  `json:"o"`
-	Model string `json:"k,omitempty"` // adapter carry-over (e.g. codex turn model)
-	Done  bool   `json:"d,omitempty"` // whole-file-only source (compressed archives)
+	Size    int64  `json:"s"`
+	MTime   int64  `json:"m"`
+	Off     int64  `json:"o"`
+	Model   string `json:"k,omitempty"`   // adapter carry-over (e.g. codex turn model)
+	Project string `json:"p,omitempty"`   // adapter carry-over (e.g. cwd)
+	Session string `json:"sid,omitempty"` // adapter carry-over (session id)
+	Done    bool   `json:"d,omitempty"`   // whole-file-only source (compressed archives)
 }
 
 // SourceMagpie marks rows recovered from the magpie proxy journal instead of an
@@ -72,13 +74,36 @@ func rowKey(r Row) string {
 	return key
 }
 
+// SessionRow tracks per-(day, model, agent, project, session) totals for
+// project/session analytics without bloating the main Row table.
+type SessionRow struct {
+	Day        string `json:"day"`
+	Model      string `json:"model"`
+	Agent      string `json:"agent"`
+	Project    string `json:"proj,omitempty"`
+	Session    string `json:"sid,omitempty"`
+	Input      int64  `json:"in"`
+	Output     int64  `json:"out"`
+	CacheRead  int64  `json:"cr"`
+	CacheWrite int64  `json:"cw"`
+	Calls      int64  `json:"n"`
+}
+
+// Total is the sum of all token fields of a session row.
+func (r SessionRow) Total() int64 { return r.Input + r.Output + r.CacheRead + r.CacheWrite }
+
+func sessionKey(r SessionRow) string {
+	return r.Day + "\x1f" + r.Model + "\x1f" + r.Agent + "\x1f" + r.Project + "\x1f" + r.Session
+}
+
 // State is the whole database. It stays small enough (kilobytes to a few MB)
 // that snapshot-rewrite is simpler and faster than a page-based engine.
 type State struct {
-	Version int                  `json:"v"`
-	Meta    map[string]string    `json:"meta"`
-	Files   map[string]FileState `json:"files"`
-	Rows    map[string]*Row      `json:"rows"`
+	Version  int                    `json:"v"`
+	Meta     map[string]string      `json:"meta"`
+	Files    map[string]FileState   `json:"files"`
+	Rows     map[string]*Row        `json:"rows"`
+	Sessions map[string]*SessionRow `json:"sessions,omitempty"`
 }
 
 // Store is a State plus its on-disk path.
@@ -94,10 +119,11 @@ type Store struct {
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
 	s.state = State{
-		Version: Version,
-		Meta:    map[string]string{},
-		Files:   map[string]FileState{},
-		Rows:    map[string]*Row{},
+		Version:  Version,
+		Meta:     map[string]string{},
+		Files:    map[string]FileState{},
+		Rows:     map[string]*Row{},
+		Sessions: map[string]*SessionRow{},
 	}
 	if err := s.lockFor(); err != nil {
 		return nil, err
@@ -133,6 +159,9 @@ func Open(path string) (*Store, error) {
 	if st.Rows != nil {
 		s.state.Rows = st.Rows
 	}
+	if st.Sessions != nil {
+		s.state.Sessions = st.Sessions
+	}
 	if st.Meta != nil {
 		s.state.Meta = st.Meta
 	}
@@ -142,10 +171,11 @@ func Open(path string) (*Store, error) {
 func (s *Store) corrupt() {
 	_ = os.Rename(s.path, s.path+".corrupt")
 	s.state = State{
-		Version: Version,
-		Meta:    map[string]string{},
-		Files:   map[string]FileState{},
-		Rows:    map[string]*Row{},
+		Version:  Version,
+		Meta:     map[string]string{},
+		Files:    map[string]FileState{},
+		Rows:     map[string]*Row{},
+		Sessions: map[string]*SessionRow{},
 	}
 	s.dirty = true
 }
@@ -221,6 +251,7 @@ func (s *Store) Save() error {
 // Reset drops every counter and offset (--rebuild).
 func (s *Store) Reset() {
 	s.state.Rows = map[string]*Row{}
+	s.state.Sessions = map[string]*SessionRow{}
 	s.state.Files = map[string]FileState{}
 	s.state.Meta = map[string]string{}
 	s.dirty = true
@@ -291,6 +322,51 @@ func (s *Store) Add(r Row) {
 	cur.CacheWrite += r.CacheWrite
 	cur.Calls += r.Calls
 	s.dirty = true
+}
+
+// AddSession merges one session-level record into the project/session index.
+func (s *Store) AddSession(r SessionRow) {
+	if r.Input == 0 && r.Output == 0 && r.CacheRead == 0 && r.CacheWrite == 0 {
+		return
+	}
+	if r.Project == "" && r.Session == "" {
+		return
+	}
+	if s.state.Sessions == nil {
+		s.state.Sessions = map[string]*SessionRow{}
+	}
+	k := sessionKey(r)
+	cur, ok := s.state.Sessions[k]
+	if !ok {
+		c := r
+		s.state.Sessions[k] = &c
+		s.dirty = true
+		return
+	}
+	cur.Input += r.Input
+	cur.Output += r.Output
+	cur.CacheRead += r.CacheRead
+	cur.CacheWrite += r.CacheWrite
+	cur.Calls += r.Calls
+	s.dirty = true
+}
+
+// Sessions returns every session row sorted by day descending, then session.
+func (s *Store) Sessions() []SessionRow {
+	out := make([]SessionRow, 0, len(s.state.Sessions))
+	for _, r := range s.state.Sessions {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day > out[j].Day
+		}
+		if out[i].Project != out[j].Project {
+			return out[i].Project < out[j].Project
+		}
+		return out[i].Session < out[j].Session
+	})
+	return out
 }
 
 // Rows returns every aggregate row sorted by day then model.

@@ -117,6 +117,14 @@ func Run(a Args) int {
 		return e.listAdapters(o)
 	case "config":
 		return e.showConfig(o)
+	case "projects", "project":
+		return e.runScope(o, false)
+	case "sessions", "session":
+		return e.runScope(o, true)
+	case "statusline":
+		return e.runStatusline(o)
+	case "export":
+		return e.runExport(o)
 	case "version":
 		fmt.Fprintf(a.Stdout, "mtok %s\n", a.Version)
 		return 0
@@ -570,6 +578,10 @@ func usage(w io.Writer, version string) {
 		"  --no-color           强制去色",
 		"",
 		"  命令",
+		"  mtok projects        按项目汇总（最费钱项目、缓存命中率）",
+		"  mtok sessions        按会话汇总（最贵会话、缓存命中率）",
+		"  mtok statusline      单行摘要（给 starship/tmux/shell 用）",
+		"  mtok export          导出用量（--csv / --prometheus）",
 		"  mtok quota           只看剩余额度（Codex 本地 + magpie）",
 		"  mtok doctor          各来源日志、字段与口径自检",
 		"  mtok adapters        列出 adapter 与加载状态",

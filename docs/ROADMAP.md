@@ -71,11 +71,33 @@
 6. ✅ **文档与社区**（v0.3.4 已完成）：README Quickstart、`docs/caliber.md`、`docs/adapters.md`、CONTRIBUTING、Issue / PR 模板、SECURITY 说明。
 
 ### Phase 2 — 洞察与集成（v0.4，约 3–4 周）
-- **项目/会话维度**：从 cwd/项目路径归档，输出「哪个项目最费钱」「最贵的 10 个会话」「缓存命中率」。
-- **导出**：`mtok export --csv` / `--prometheus`（OpenMetrics）/ `--json` schema 文档化；附 Grafana dashboard 样例。
-- **状态栏 & 实时**：`mtok statusline` 输出一行（如 `$3.2 · 12.4M tok · 5h 78%`）供 starship/tmux/nushell；`mtok watch` 轻量 TUI 刷新。
+- **项目/会话维度**：✅ 已完成（`mtok projects` / `mtok sessions`）。
+- **导出**：✅ 已完成（`mtok export --csv` / `--prometheus`）；Grafana dashboard 样例待补。
+- **状态栏 & 实时**：✅ 已完成 `mtok statusline`；速率与 ETA 预测、可选 TUI 见下节。
 - **价表/别名更新**：内置表 + `mtok pricing --update`（本地重建）+ `mtok pricing --fetch`（LiteLLM 社区价格表在线拉取，v0.3.2 已完成）+ 社区 PR 流程。
 - **预算通知**：超预算触发可配置的本地命令/桌面通知/webhook（含 Feishu，复用现有通道思路）。
+
+### Phase 2.5 — CLI-first 深化与可选 Vim TUI（v0.5–v0.6）
+
+> **原则**：`mtok` 最核心的功能始终是在 CLI 中一条命令直接查用量（快、准、一眼看清、瞬间退出）。所有新能力都**先做独立 CLI 子命令**，Vim 风格 TUI 仅作为可选的交互式浏览层，不改变默认 CLI 行为、不拖慢启动速度。
+
+- **`v0.5.0` Token 速率监测与预测（CLI 优先）**：
+  - `store` 新增轻量滑窗桶（最近 24h 的 5 分钟桶 / 最近 7 天的小时桶）。
+  - 计算近 15m/1h/24h 燃烧率（`tok/min`、`$/h`），结合 5h/7d 剩余额度给出耗尽 ETA 和日/月费用预测。
+  - CLI：`mtok rate`、`mtok statusline` 可选速率/ETA 片段、默认 `mtok` 仅在超预警阈值时展示一行提示。
+- **`v0.5.x` 缓存命中分析（CLI 优先）**：
+  - 量化缓存省下的金额 `CacheRead/1e6 * (InputPrice - CacheReadPrice)`，测算提升到 90% 还可省多少。
+  - 按模型/agent/项目/会话拆解命中率，标记高输入低命中会话并给出常见原因。
+  - CLI：`mtok cache [range]`（含 `--json`）。
+- **`v0.5.5` 可选 Vim 风格 TUI（`mtok tui`）**：
+  - 纯 Go 轻依赖（如 `bubbletea` + `lipgloss`，零 cgo），不作为默认入口。
+  - 复用 `store` / `agg` / `quota` / `pricing`，提供 `Overview / Models / Projects / Sessions / Cache / Skills` 标签页。
+  - Vim 键位：`j/k`、`gg/G`、`Ctrl+d/u`、`/` 模糊过滤、`s` 排序、`t` 切换时间窗、`Enter/l` 钻取、`Esc/h` 返回、`r/R` 刷新/重建、`:` 命令、`q` 退出。
+- **`v0.6.0` 节省 Token Skill 管理（CLI + TUI 联动）**：
+  - 扫描本机各 agent 的 skill/rules 目录（如 `~/.agents/skills/`、`~/.claude/skills/`、`AGENTS.md` 等），估算常驻 system prompt token 开销。
+  - 支持安全启停（移动/重命名而非删除，可一键还原）与调整事件记录（`events.jsonl`）。
+  - 对比变更前后 7 天的平均单次输入 token、缓存命中率和 `$/call`，验证真实省钱效果。
+  - CLI：`mtok skills list | audit | enable | disable`。
 
 ### Phase 3 — 团队与规模化（v1.0）
 - **多机汇总**：`mtok export --bundle` 生成脱敏快照，主控机 `mtok import` 只读合并；团队看板（本地静态 HTML 或可选服务）。
@@ -149,9 +171,9 @@
 5. ✅ Scoop 清单发布（仓库直装 + autoupdate）；`go install` 冒烟；Homebrew 待做。
 6. OpenCode SQLite 可选构建（`-tags sqlite`）。
 7. OpenClaw SQLite 可选构建。
-8. 项目/会话维度聚合（cwd → 项目）。
-9. `mtok export --csv/--prometheus` + Grafana 样例。
-10. `mtok statusline` 一行输出（starship/tmux 片段）。
+8. ✅ 项目/会话维度聚合（`cwd` → 项目，v0.4.0 已完成）。
+9. ✅ `mtok export --csv/--prometheus`（v0.4.0 已完成）；Grafana dashboard 样例待补。
+10. ✅ `mtok statusline` 一行输出（starship/tmux 片段，v0.4.0 已完成）。
 
 ---
 

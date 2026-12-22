@@ -68,10 +68,11 @@ type Result struct {
 }
 
 type adapterOut struct {
-	stat  AdapterStat
-	rows  map[string]store.Row
-	files map[string]store.FileState
-	seen  map[string]bool
+	stat     AdapterStat
+	rows     map[string]store.Row
+	sessions map[string]store.SessionRow
+	files    map[string]store.FileState
+	seen     map[string]bool
 }
 
 // Run executes one ingest pass. Adapters are scanned concurrently; results are
@@ -133,6 +134,9 @@ func Run(st *store.Store, ads []adapters.Adapter, norm *model.Normalizer, opt Op
 		for _, r := range o.rows {
 			st.Add(r)
 		}
+		for _, sr := range o.sessions {
+			st.AddSession(sr)
+		}
 		for p, fs := range o.files {
 			st.SetFileState(p, fs)
 			seen[p] = true
@@ -151,9 +155,10 @@ func Run(st *store.Store, ads []adapters.Adapter, norm *model.Normalizer, opt Op
 // scanAdapter finds files, reads new bytes and aggregates rows in memory.
 func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, opt Options) adapterOut {
 	out := adapterOut{
-		rows:  map[string]store.Row{},
-		files: map[string]store.FileState{},
-		seen:  map[string]bool{},
+		rows:     map[string]store.Row{},
+		sessions: map[string]store.SessionRow{},
+		files:    map[string]store.FileState{},
+		seen:     map[string]bool{},
 	}
 	started := time.Now()
 	out.stat.Name = a.Name()
@@ -198,6 +203,8 @@ func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, op
 			if existed && !compressed {
 				offset = prev.Off
 				ctx.Model = prev.Model
+				ctx.Project = prev.Project
+				ctx.Session = prev.Session
 			}
 			if offset > size {
 				// Rotated or truncated: the old bytes are gone, so counting restarts.
@@ -208,7 +215,7 @@ func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, op
 				}
 			}
 			read, lines, recs, notime, err := readFile(path, offset, compressed, a, ctx, func(r adapters.Record) {
-				mergeRecord(out.rows, r, a, norm, models, src, routedOf(a, r.Model))
+				mergeRecord(out.rows, out.sessions, r, a, norm, models, src, routedOf(a, r.Model))
 			})
 			if err != nil {
 				out.stat.Errors++
@@ -218,7 +225,7 @@ func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, op
 			out.stat.Lines += lines
 			out.stat.Records += recs
 			out.stat.NoTime += notime
-			fs := store.FileState{Size: size, MTime: mtime, Model: ctx.Model}
+			fs := store.FileState{Size: size, MTime: mtime, Model: ctx.Model, Project: ctx.Project, Session: ctx.Session}
 			if compressed {
 				fs.Done = true
 				fs.Off = size
@@ -298,7 +305,7 @@ func readFile(path string, offset int64, compressed bool, a adapters.Adapter, ct
 
 // mergeRecord canonicalizes the model, attributes the day in local time and
 // folds the record into the per-adapter aggregate.
-func mergeRecord(rows map[string]store.Row, r adapters.Record, a adapters.Adapter, norm *model.Normalizer, models map[string]bool, src string, routed bool) {
+func mergeRecord(rows map[string]store.Row, sessions map[string]store.SessionRow, r adapters.Record, a adapters.Adapter, norm *model.Normalizer, models map[string]bool, src string, routed bool) {
 	if r.Input == 0 && r.Output == 0 && r.CacheRead == 0 && r.CacheWrite == 0 {
 		return
 	}
@@ -337,6 +344,30 @@ func mergeRecord(rows map[string]store.Row, r adapters.Record, a adapters.Adapte
 		row.Calls += cur.Calls
 	}
 	rows[k] = row
+
+	if src == "" && (r.Project != "" || r.Session != "") && sessions != nil {
+		sk := day + "\x1f" + name + "\x1f" + agent + "\x1f" + r.Project + "\x1f" + r.Session
+		sr := store.SessionRow{
+			Day:        day,
+			Model:      name,
+			Agent:      agent,
+			Project:    r.Project,
+			Session:    r.Session,
+			Input:      r.Input,
+			Output:     r.Output,
+			CacheRead:  r.CacheRead,
+			CacheWrite: r.CacheWrite,
+			Calls:      1,
+		}
+		if prev, ok := sessions[sk]; ok {
+			sr.Input += prev.Input
+			sr.Output += prev.Output
+			sr.CacheRead += prev.CacheRead
+			sr.CacheWrite += prev.CacheWrite
+			sr.Calls += prev.Calls
+		}
+		sessions[sk] = sr
+	}
 }
 
 // routedOf decides whether a local record only carries a proxy route name. Rows

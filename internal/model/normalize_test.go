@@ -19,6 +19,7 @@ func TestCleanStripsDecorations(t *testing.T) {
 		"[cc]glm-5.3@5k":          "glm-5.3",
 		"provider/GLM-5.3":        "GLM-5.3",
 		"Gemini 3.8 Flash (High)": "Gemini 3.8 Flash",
+		"Orchestrator (Neon)":     "Orchestrator (Neon)",
 		"claude-opus-5.5@200k":    "claude-opus-5.5",
 	}
 	for raw, want := range cases {
@@ -51,6 +52,15 @@ func TestResolveCanonicalTable(t *testing.T) {
 		"gpt-6.1-sol":                   "GPT-6.1-Sol",
 		"Gemini 3.8 Flash (High)":       "Gemini-3.8-Flash",
 		"gemini-3-8-flash-tiered":       "Gemini-3.8-Flash",
+		"gemini-4-hydrogen-tiered":      "Gemini-4-Hydrogen",
+		"gemini-4-neon":                 "Gemini-4-Neon",
+		"Gemini 4 Neon (High)":          "Gemini-4-Neon",
+		"gemini-helium":                 "Gemini-Helium",
+		"claude-sonnet-5.5-medium":      "Claude-Sonnet-5.5",
+		"claude-opus-4-6-thinking":      "Claude-Opus-4.6",
+		"cursor-grok-4.6-medium":        "Grok-4.6",
+		"sn-kimi-k-3.1-pro":             "Kimi-K3.1-Pro",
+		"gpt-6.3-astra":                 "GPT-6.3-Astra",
 		"workbuddy/deepseek-v4.1-flash": "DeepSeek-V4.1-Flash",
 	}
 	for raw, want := range cases {

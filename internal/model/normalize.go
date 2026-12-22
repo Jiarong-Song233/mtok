@@ -94,8 +94,10 @@ func clean(s string) string {
 		}
 		s = strings.TrimSpace(s[i+1:])
 	}
-	if i := strings.IndexByte(s, '('); i >= 0 && strings.HasSuffix(s, ")") {
-		s = strings.TrimSpace(s[:i])
+	if i := strings.LastIndexByte(s, '('); i >= 0 && strings.HasSuffix(s, ")") {
+		if isTierParen(s[i+1 : len(s)-1]) {
+			s = strings.TrimSpace(s[:i])
+		}
 	}
 	if i := strings.LastIndexByte(s, '@'); i > 0 {
 		tail := s[i+1:]
@@ -109,6 +111,17 @@ func clean(s string) string {
 		s = strings.TrimSpace(s[i+1:])
 	}
 	return s
+}
+
+// isTierParen reports whether a parenthetical suffix only denotes reasoning or
+// speed tier rather than model identity (e.g. "(High)" vs "(Neon)").
+func isTierParen(inner string) bool {
+	switch strings.ToLower(strings.TrimSpace(inner)) {
+	case "low", "medium", "med", "high", "xhigh", "minimal",
+		"thinking", "reasoning", "fast", "default", "tiered":
+		return true
+	}
+	return false
 }
 
 // trimDateSuffix removes a trailing -YYYY-MM-DD snapshot stamp.

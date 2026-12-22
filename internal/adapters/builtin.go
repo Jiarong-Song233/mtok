@@ -1,10 +1,15 @@
 package adapters
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,10 +60,20 @@ func (c *Claude) ParseLine(line []byte, ctx *Context) []Record {
 		// Synthetic turns are generated locally and consume no model tokens.
 		return nil
 	}
+	if cwd := str(m, "cwd"); cwd != "" {
+		ctx.Project = cwd
+	}
+	if sid := str(m, "sessionId"); sid != "" {
+		ctx.Session = sid
+	} else if ctx.Session == "" && ctx.Path != "" {
+		ctx.Session = strings.TrimSuffix(filepath.Base(ctx.Path), filepath.Ext(ctx.Path))
+	}
 	t, _ := timeFrom(m, "timestamp")
 	return []Record{{
 		Time:       t,
 		Model:      model,
+		Project:    ctx.Project,
+		Session:    ctx.Session,
 		Input:      i64(usage, "input_tokens"),
 		Output:     i64(usage, "output_tokens"),
 		CacheRead:  i64(usage, "cache_read_input_tokens"),
@@ -106,6 +121,12 @@ func (c *Codex) ParseLine(line []byte, ctx *Context) []Record {
 		if model := str(payload, "model"); model != "" {
 			ctx.Model = model
 		}
+		if cwd := str(payload, "cwd"); cwd != "" {
+			ctx.Project = cwd
+		}
+		if sid := str(payload, "id"); sid != "" {
+			ctx.Session = sid
+		}
 		return nil
 	case "event_msg":
 		if str(payload, "type") != "token_count" {
@@ -126,10 +147,17 @@ func (c *Codex) ParseLine(line []byte, ctx *Context) []Record {
 		if input < 0 {
 			input = 0
 		}
+		if ctx.Session == "" && ctx.Path != "" {
+			base := filepath.Base(ctx.Path)
+			base = strings.TrimSuffix(base, ".zst")
+			ctx.Session = strings.TrimSuffix(base, ".jsonl")
+		}
 		t, _ := timeFrom(m, "timestamp")
 		return []Record{{
 			Time:       t,
 			Model:      ctx.Model,
+			Project:    ctx.Project,
+			Session:    ctx.Session,
 			Input:      input,
 			Output:     i64(last, "output_tokens"),
 			CacheRead:  cached,
@@ -204,10 +232,18 @@ func (g *Grok) ParseLine(line []byte, ctx *Context) []Record {
 		if input < 0 {
 			input = 0
 		}
+		if cwd := str(body, "cwd"); cwd != "" {
+			ctx.Project = cwd
+		}
+		if ctx.Session == "" && ctx.Path != "" {
+			ctx.Session = strings.TrimSuffix(filepath.Base(ctx.Path), filepath.Ext(ctx.Path))
+		}
 		t, _ := timeFrom(m, "ts")
 		return []Record{{
 			Time:      t,
 			Model:     ctx.Model,
+			Project:   ctx.Project,
+			Session:   ctx.Session,
 			Input:     input,
 			Output:    i64(body, "completion_tokens"),
 			CacheRead: cached,
@@ -218,7 +254,11 @@ func (g *Grok) ParseLine(line []byte, ctx *Context) []Record {
 
 // Gemini parses Antigravity planner responses. The log has no model field, so
 // the "Model Selection" notice inside user turns is used as the current model.
-type Gemini struct{ home string }
+type Gemini struct {
+	home        string
+	mu          sync.Mutex
+	parentCache map[string]map[string]string // parent transcript path -> (child conversationId -> model)
+}
 
 // NewGemini returns the Antigravity adapter.
 func NewGemini(home string) *Gemini { return &Gemini{home: home} }
@@ -240,7 +280,9 @@ func (g *Gemini) Globs() []string {
 }
 
 // Needles implements Prefilterer.
-func (g *Gemini) Needles() []string { return []string{`"PLANNER_RESPONSE"`, `Model Selection`} }
+func (g *Gemini) Needles() []string {
+	return []string{`"PLANNER_RESPONSE"`, `"USER_INPUT"`, `Model Selection`, `[plan review]`, `sender=`}
+}
 
 // ParseLine implements Adapter.
 func (g *Gemini) ParseLine(line []byte, ctx *Context) []Record {
@@ -252,31 +294,59 @@ func (g *Gemini) ParseLine(line []byte, ctx *Context) []Record {
 	case "USER_INPUT":
 		if model := modelSelection(str(m, "content")); model != "" {
 			ctx.Model = model
+		} else {
+			ctx.Model = exitOrchestratorExec(ctx.Model)
 		}
 		return nil
 	case "PLANNER_RESPONSE":
+		// antigravity-cli records the model on every response; the original
+		// Antigravity app omits it, so fall back to the Model Selection notice.
+		emitModel := str(m, "model")
+		if emitModel != "" {
+			emitModel = stripGeminiThinking(emitModel)
+			ctx.Model = emitModel
+		} else {
+			emitModel = resolveGeminiModel(ctx.Model)
+		}
+		// An Orchestrator planning turn that invokes exit_plan_mode is still
+		// billed to the planner; subsequent turns switch to the executor.
+		// Likewise enter_plan_mode bills the executor before switching back.
+		if hasToolCall(m, "exit_plan_mode") {
+			ctx.Model = enterOrchestratorExec(ctx.Model)
+		}
+		if hasToolCall(m, "enter_plan_mode") {
+			ctx.Model = exitOrchestratorExec(ctx.Model)
+		}
 		in, out := i64(m, "input_tokens"), i64(m, "output_tokens")
 		cr := i64(m, "cache_read_tokens")
 		if in+out+cr == 0 {
 			return nil
 		}
-		// antigravity-cli records the model on every response; the original
-		// Antigravity app omits it, so fall back to the Model Selection notice.
-		model := str(m, "model")
-		if model != "" {
-			model = stripGeminiThinking(model)
-			ctx.Model = model
-		} else {
-			model = ctx.Model
+		if ctx.Session == "" && ctx.Path != "" {
+			// .../<brain-id>/.system_generated/logs/transcript_full.jsonl
+			ctx.Session = filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(ctx.Path))))
 		}
 		t, _ := timeFrom(m, "created_at")
 		return []Record{{
 			Time:      t,
-			Model:     model,
+			Model:     emitModel,
+			Session:   ctx.Session,
 			Input:     in,
 			Output:    out,
 			CacheRead: cr,
 		}}
+	default:
+		if str(m, "type") != "GENERIC" && str(m, "source") != "MODEL" {
+			content := str(m, "content")
+			if isPlanReviewNotice(content) {
+				ctx.Model = exitOrchestratorExec(ctx.Model)
+			}
+			if ctx.Model == "" && str(m, "source") == "SYSTEM" {
+				if model := g.subagentModelFromContent(content, ctx.Path); model != "" {
+					ctx.Model = model
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -325,6 +395,298 @@ func stripGeminiThinking(model string) string {
 		}
 	}
 	return model
+}
+
+const (
+	orchestratorExecSuffix = "|exec"
+	orchestratorExecModel  = "gemini-4-hydrogen"
+)
+
+// parseOrchestrator detects "Orchestrator (<Planner>)" (plus optional "|exec"
+// phase suffix carried in ctx.Model) and resolves its planning model name.
+func parseOrchestrator(raw string) (planner string, exec bool, ok bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasSuffix(s, orchestratorExecSuffix) {
+		exec = true
+		s = strings.TrimSpace(strings.TrimSuffix(s, orchestratorExecSuffix))
+	}
+	const prefix = "orchestrator"
+	if len(s) <= len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return "", false, false
+	}
+	open := strings.IndexByte(s, '(')
+	if open < len(prefix) || !strings.HasSuffix(s, ")") || strings.TrimSpace(s[len(prefix):open]) != "" {
+		return "", false, false
+	}
+	inner := trimSpace(s[open+1 : len(s)-1])
+	if inner == "" {
+		return "", false, false
+	}
+	return orchestratorPlannerModel(inner), exec, true
+}
+
+// orchestratorPlannerModel maps Gemini 4 element codenames (e.g. "Neon") to
+// canonical model slugs while preserving any explicit model identifiers.
+func orchestratorPlannerModel(inner string) string {
+	trimmed := trimSpace(inner)
+	low := strings.ToLower(trimmed)
+	switch low {
+	case "neon", "carbon", "argon", "hydrogen":
+		return "gemini-4-" + low
+	}
+	return trimmed
+}
+
+func resolveGeminiModel(ctxModel string) string {
+	if planner, exec, ok := parseOrchestrator(ctxModel); ok {
+		if exec {
+			return orchestratorExecModel
+		}
+		return planner
+	}
+	return ctxModel
+}
+
+func enterOrchestratorExec(ctxModel string) string {
+	if _, exec, ok := parseOrchestrator(ctxModel); ok && !exec {
+		return strings.TrimSpace(ctxModel) + orchestratorExecSuffix
+	}
+	return ctxModel
+}
+
+func exitOrchestratorExec(ctxModel string) string {
+	return strings.TrimSuffix(ctxModel, orchestratorExecSuffix)
+}
+
+type geminiToolCall struct {
+	Name string `json:"name"`
+	Args struct {
+		Model    string `json:"Model"`
+		TypeName string `json:"TypeName"`
+	} `json:"args"`
+}
+
+func decodeToolCalls(m map[string]json.RawMessage) []geminiToolCall {
+	raw, ok := m["tool_calls"]
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	var calls []geminiToolCall
+	if json.Unmarshal(raw, &calls) != nil {
+		return nil
+	}
+	return calls
+}
+
+func hasToolCall(m map[string]json.RawMessage, name string) bool {
+	for _, c := range decodeToolCalls(m) {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func isPlanReviewNotice(content string) bool {
+	s := strings.TrimSpace(content)
+	return strings.HasPrefix(s, "[plan review]") || strings.Contains(s, "\n[plan review]")
+}
+
+func subagentSender(content string) string {
+	const marker = "sender="
+	i := strings.Index(content, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := content[i+len(marker):]
+	if end := strings.IndexAny(rest, " \t\r\n]\""); end >= 0 {
+		rest = rest[:end]
+	}
+	if !isUUIDLike(rest) {
+		return ""
+	}
+	return rest
+}
+
+func isUUIDLike(s string) bool {
+	if len(s) < 8 || !strings.ContainsRune(s, '-') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *Gemini) subagentModelFromContent(content, childPath string) string {
+	parentID := subagentSender(content)
+	if parentID == "" || childPath == "" {
+		return ""
+	}
+	// Transcript layout: .../brain/<id>/.system_generated/logs/transcript_full.jsonl
+	childDir := filepath.Dir(filepath.Dir(filepath.Dir(childPath)))
+	childID := filepath.Base(childDir)
+	if childID == "" || childID == "." || childID == parentID {
+		return ""
+	}
+	parentPath := filepath.Join(filepath.Dir(childDir), parentID, ".system_generated", "logs", "transcript_full.jsonl")
+	return g.subagentModel(parentPath, childID)
+}
+
+func (g *Gemini) subagentModel(parentPath, childID string) string {
+	g.mu.Lock()
+	if g.parentCache != nil {
+		if children, ok := g.parentCache[parentPath]; ok {
+			g.mu.Unlock()
+			return children[childID]
+		}
+	}
+	g.mu.Unlock()
+
+	children := scanParentSubagents(parentPath)
+
+	g.mu.Lock()
+	if g.parentCache == nil {
+		g.parentCache = make(map[string]map[string]string)
+	}
+	g.parentCache[parentPath] = children
+	g.mu.Unlock()
+	return children[childID]
+}
+
+var parentSubagentNeedles = []string{
+	`"USER_INPUT"`,
+	`Model Selection`,
+	`"exit_plan_mode"`,
+	`"enter_plan_mode"`,
+	`[plan review]`,
+	`"invoke_subagent"`,
+	`"model":`,
+	`Created the following subagent:`,
+}
+
+// scanParentSubagents replays a parent transcript once to map each spawned
+// child conversationId to its resolved model (inherited or explicit tier).
+func scanParentSubagents(parentPath string) map[string]string {
+	f, err := os.Open(parentPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	children := map[string]string{}
+	var parentModel string
+	var pending []string
+
+	br := bufio.NewReaderSize(f, 256*1024)
+	for {
+		line, err := br.ReadBytes('\n')
+		body := bytes.TrimRight(line, "\r\n")
+		if len(body) > 0 && MatchesNeedles(body, parentSubagentNeedles) {
+			var m map[string]json.RawMessage
+			if json.Unmarshal(body, &m) == nil {
+				switch str(m, "type") {
+				case "USER_INPUT":
+					if model := modelSelection(str(m, "content")); model != "" {
+						parentModel = model
+					} else {
+						parentModel = exitOrchestratorExec(parentModel)
+					}
+				case "PLANNER_RESPONSE":
+					active := str(m, "model")
+					if active != "" {
+						active = stripGeminiThinking(active)
+						parentModel = active
+					} else {
+						active = resolveGeminiModel(parentModel)
+					}
+					calls := decodeToolCalls(m)
+					var invoked []string
+					for _, c := range calls {
+						if c.Name == "invoke_subagent" {
+							invoked = append(invoked, resolveSubagentArgModel(c.Args.Model, active))
+						}
+					}
+					if len(invoked) > 0 {
+						pending = invoked
+					}
+					for _, c := range calls {
+						switch c.Name {
+						case "exit_plan_mode":
+							parentModel = enterOrchestratorExec(parentModel)
+						case "enter_plan_mode":
+							parentModel = exitOrchestratorExec(parentModel)
+						}
+					}
+				case "GENERIC":
+					content := str(m, "content")
+					if strings.Contains(content, "Created the following subagent:") {
+						if cid := extractConversationID(content); cid != "" {
+							mod := resolveGeminiModel(parentModel)
+							if len(pending) > 0 {
+								mod = pending[0]
+								pending = pending[1:]
+							}
+							children[cid] = mod
+						}
+					}
+				default:
+					if str(m, "source") != "MODEL" && isPlanReviewNotice(str(m, "content")) {
+						parentModel = exitOrchestratorExec(parentModel)
+					}
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return children
+		}
+	}
+	return children
+}
+
+func extractConversationID(content string) string {
+	const key = `"conversationId"`
+	i := strings.Index(content, key)
+	if i < 0 {
+		return ""
+	}
+	rest := content[i+len(key):]
+	colon := strings.IndexByte(rest, ':')
+	if colon < 0 {
+		return ""
+	}
+	rest = strings.TrimLeft(rest[colon+1:], " \t\r\n")
+	if !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	rest = rest[1:]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	return rest[:end]
+}
+
+func resolveSubagentArgModel(argModel, parentActive string) string {
+	trimmed := strings.TrimSpace(argModel)
+	switch strings.ToLower(trimmed) {
+	case "", "inherit":
+		return parentActive
+	case "flash":
+		return "gemini-4-hydrogen"
+	case "pro":
+		return "gemini-4-neon"
+	case "flash_lite":
+		return "gemini-flash-lite"
+	default:
+		return trimmed
+	}
 }
 
 // Kimi parses Kimi CLI wire logs. Per-step token counts use input_other for

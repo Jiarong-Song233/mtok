@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -145,6 +147,227 @@ func TestGeminiCLIModelFieldAndThinkingStrip(t *testing.T) {
 	if len(recs) != 1 || recs[0].Model != "claude-opus-4-6-thinking" {
 		t.Fatalf("claude thinking variant mangled: %+v", recs)
 	}
+}
+
+func TestGeminiOrchestratorPlanExecuteSplit(t *testing.T) {
+	a := NewGemini(t.TempDir())
+	ctx := &Context{}
+
+	// 1. User selects Orchestrator (Neon); initial planner turn emits gemini-4-neon.
+	selectNeon := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-11-29T08:29:25Z","content":"<USER_SETTINGS_CHANGE>\nThe user changed setting ` + "`Model Selection`" + ` from None to Orchestrator (Neon).\n</USER_SETTINGS_CHANGE>"}`
+	if got := one(t, a, selectNeon, ctx); len(got) != 0 {
+		t.Fatalf("USER_INPUT should not emit: %+v", got)
+	}
+	if ctx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("expected Orchestrator (Neon) in ctx, got %q", ctx.Model)
+	}
+	recs := one(t, a, `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:29:26Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":50}`, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" {
+		t.Fatalf("expected gemini-4-neon on initial plan turn, got %+v", recs)
+	}
+
+	// 2. Mentioning exit_plan_mode inside thinking without calling it must NOT switch to exec.
+	mentionOnly := `{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:29:30Z","thinking":"Considering calling exit_plan_mode later.","input_tokens":110,"output_tokens":30,"cache_read_tokens":0,"tool_calls":[{"name":"read_file","args":{"Path":"a.go"}}]}`
+	recs = one(t, a, mentionOnly, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" || ctx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("thinking mention should stay in plan mode: recs=%+v ctx=%q", recs, ctx.Model)
+	}
+
+	// 3. Calling exit_plan_mode bills the handoff turn to gemini-4-neon and switches ctx to |exec.
+	exitCall := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:30:00Z","input_tokens":200,"output_tokens":400,"cache_read_tokens":1000,"tool_calls":[{"name":"exit_plan_mode","args":{"plan":"do work"}}]}`
+	recs = one(t, a, exitCall, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" {
+		t.Fatalf("exit_plan_mode turn should still bill planner: %+v", recs)
+	}
+	if ctx.Model != "Orchestrator (Neon)|exec" {
+		t.Fatalf("expected |exec state after exit_plan_mode, got %q", ctx.Model)
+	}
+
+	// 4. Subsequent execution turn emits gemini-4-hydrogen.
+	execTurn := `{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:30:10Z","input_tokens":500,"output_tokens":120,"cache_read_tokens":0}`
+	recs = one(t, a, execTurn, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-hydrogen" {
+		t.Fatalf("exec turn should emit gemini-4-hydrogen, got %+v", recs)
+	}
+
+	// 5. A GENERIC / MODEL tool result containing "[plan review]" must NOT flip back to plan.
+	toolOut := `{"step_index":5,"source":"MODEL","type":"GENERIC","created_at":"2026-11-29T08:30:15Z","content":"[plan review] false positive from reading source file"}`
+	one(t, a, toolOut, ctx)
+	recs = one(t, a, execTurn, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-hydrogen" || ctx.Model != "Orchestrator (Neon)|exec" {
+		t.Fatalf("GENERIC tool output falsely flipped phase: recs=%+v ctx=%q", recs, ctx.Model)
+	}
+
+	// 6. Incremental scan handoff preserves |exec phase via ctx.Model.
+	newCtx := &Context{Model: ctx.Model}
+	recs = one(t, a, execTurn, newCtx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-hydrogen" {
+		t.Fatalf("incremental handoff lost exec phase: %+v", recs)
+	}
+
+	// 7. Hand-back [plan review] message (USER_INPUT and SYSTEM) flips back to planner.
+	handbackSys := `{"step_index":6,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-11-29T08:31:00Z","content":"[plan review] due: please review progress"}`
+	one(t, a, handbackSys, newCtx)
+	if newCtx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("SYSTEM [plan review] did not exit exec phase: %q", newCtx.Model)
+	}
+	recs = one(t, a, `{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:31:05Z","input_tokens":50,"output_tokens":10,"cache_read_tokens":0}`, newCtx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" {
+		t.Fatalf("expected gemini-4-neon after SYSTEM [plan review], got %+v", recs)
+	}
+
+	// Re-enter exec, then check USER_INPUT [plan review] also flips back to plan.
+	one(t, a, exitCall, newCtx)
+	if newCtx.Model != "Orchestrator (Neon)|exec" {
+		t.Fatalf("failed to re-enter exec: %q", newCtx.Model)
+	}
+	handbackUser := `{"step_index":8,"source":"USER","type":"USER_INPUT","created_at":"2026-11-29T08:31:10Z","content":"[plan review] stop and rethink"}`
+	one(t, a, handbackUser, newCtx)
+	if newCtx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("USER_INPUT [plan review] did not exit exec phase: %q", newCtx.Model)
+	}
+
+	// 8. Regular follow-up USER_INPUT (no Model Selection) after exec flips back to planner.
+	one(t, a, exitCall, newCtx)
+	one(t, a, `{"step_index":9,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-11-29T08:32:00Z","content":"now check another thing"}`, newCtx)
+	if newCtx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("follow-up USER_INPUT did not exit exec phase: %q", newCtx.Model)
+	}
+	recs = one(t, a, `{"step_index":10,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T08:32:05Z","input_tokens":80,"output_tokens":15,"cache_read_tokens":0}`, newCtx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" {
+		t.Fatalf("expected gemini-4-neon after follow-up USER_INPUT, got %+v", recs)
+	}
+
+	// 9. Orchestrator (Carbon) plans as gemini-4-carbon and executes as gemini-4-hydrogen.
+	selectCarbon := `{"step_index":11,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-11-29T08:33:00Z","content":"<USER_SETTINGS_CHANGE>\nThe user changed setting ` + "`Model Selection`" + ` from Orchestrator (Neon) to Orchestrator (Carbon).\n</USER_SETTINGS_CHANGE>"}`
+	one(t, a, selectCarbon, newCtx)
+	recs = one(t, a, exitCall, newCtx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-carbon" {
+		t.Fatalf("expected gemini-4-carbon for Carbon planner, got %+v", recs)
+	}
+	recs = one(t, a, execTurn, newCtx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-hydrogen" {
+		t.Fatalf("expected gemini-4-hydrogen for Carbon exec, got %+v", recs)
+	}
+
+	// 10. MatchesNeedles checks for Gemini prefilter.
+	needles := Needles(a)
+	for _, sample := range []string{
+		`{"type":"PLANNER_RESPONSE","input_tokens":1}`,
+		`{"type":"USER_INPUT","content":"hi"}`,
+		`Model Selection from None to Orchestrator (Neon)`,
+		`{"type":"SYSTEM_MESSAGE","content":"[plan review] due"}`,
+		`{"type":"SYSTEM_MESSAGE","content":"[Message] sender=697cc145-6d63-476e-9e73-6d635469a253"}`,
+	} {
+		if !MatchesNeedles([]byte(sample), needles) {
+			t.Errorf("Gemini prefilter missed %q", sample)
+		}
+	}
+	if MatchesNeedles([]byte(`{"type":"GENERIC","content":"plain tool output"}`), needles) {
+		t.Error("unrelated GENERIC line should be filtered out")
+	}
+}
+
+func TestGeminiOrchestratorEnterPlanModeAndWrappedReview(t *testing.T) {
+	a := NewGemini(t.TempDir())
+	ctx := &Context{Model: "Orchestrator (Neon)|exec"}
+
+	// enter_plan_mode bills the executor turn to gemini-4-hydrogen and returns to planner.
+	enterCall := `{"step_index":222,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T09:16:29Z","input_tokens":300,"output_tokens":50,"cache_read_tokens":100,"tool_calls":[{"name":"enter_plan_mode","args":{"reason":"need decision"}}]}`
+	recs := one(t, a, enterCall, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-hydrogen" {
+		t.Fatalf("enter_plan_mode turn should bill executor: %+v", recs)
+	}
+	if ctx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("expected exit from |exec after enter_plan_mode, got %q", ctx.Model)
+	}
+
+	// Re-enter exec, then confirm wrapped <SYSTEM_MESSAGE>\n[plan review] exits |exec.
+	ctx.Model = "Orchestrator (Neon)|exec"
+	wrapped := `{"step_index":224,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-11-29T09:16:46Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[plan review] Plan mode is on: handoff.\n</SYSTEM_MESSAGE>"}`
+	one(t, a, wrapped, ctx)
+	if ctx.Model != "Orchestrator (Neon)" {
+		t.Fatalf("wrapped SYSTEM [plan review] did not exit exec phase: %q", ctx.Model)
+	}
+	recs = one(t, a, `{"step_index":225,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T09:16:50Z","input_tokens":40,"output_tokens":10,"cache_read_tokens":0}`, ctx)
+	if len(recs) != 1 || recs[0].Model != "gemini-4-neon" {
+		t.Fatalf("expected gemini-4-neon after wrapped [plan review], got %+v", recs)
+	}
+}
+
+func TestGeminiSubagentInheritsParentModel(t *testing.T) {
+	home := t.TempDir()
+	a := NewGemini(home)
+	parentID := "697cc145-6d63-476e-9e73-6d635469a253"
+	brainDir := filepath.Join(home, ".gemini", "antigravity", "brain")
+
+	childTranscript := func(id string) string {
+		return filepath.Join(brainDir, id, ".system_generated", "logs", "transcript_full.jsonl")
+	}
+	parentPath := childTranscript(parentID)
+	if err := os.MkdirAll(filepath.Dir(parentPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cInheritPlan := "11111111-1111-1111-1111-111111111111"
+	cOmittedPlan := "22222222-2222-2222-2222-222222222222"
+	cFlash := "33333333-3333-3333-3333-333333333333"
+	cParallelInherit := "44444444-4444-4444-4444-444444444444"
+	cInheritExec := "55555555-5555-5555-5555-555555555555"
+
+	created := func(id string) string {
+		return `{"type":"GENERIC","source":"MODEL","content":"Created the following subagent:\n{\n  \"conversationId\": \"` + id + `\"\n}"}`
+	}
+	parentLines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_SETTINGS_CHANGE>\nThe user changed setting ` + "`Model Selection`" + ` from None to Orchestrator (Neon).\n</USER_SETTINGS_CHANGE>"}`,
+		// Single inherit + omitted Model in plan mode -> both gemini-4-neon.
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","input_tokens":10,"output_tokens":5,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"inherit","TypeName":"research"}},{"name":"invoke_subagent","args":{"TypeName":"research"}}]}`,
+		created(cInheritPlan),
+		created(cOmittedPlan),
+		// Failed invoke_subagent turn (no Created lines) must not misalign next turn.
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","input_tokens":10,"output_tokens":5,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"pro","TypeName":"research"}}]}`,
+		// Parallel turn: browser(flash) then research(inherit).
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","input_tokens":10,"output_tokens":5,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"flash","TypeName":"browser"}},{"name":"invoke_subagent","args":{"Model":"inherit","TypeName":"research"}}]}`,
+		created(cFlash),
+		created(cParallelInherit),
+		// Exit plan mode -> switch to exec, then spawn fixer(inherit) -> gemini-4-hydrogen.
+		`{"step_index":8,"source":"MODEL","type":"PLANNER_RESPONSE","input_tokens":10,"output_tokens":5,"tool_calls":[{"name":"exit_plan_mode","args":{"plan":"go"}}]}`,
+		`{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","input_tokens":10,"output_tokens":5,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"inherit","TypeName":"fixer"}}]}`,
+		created(cInheritExec),
+	}
+	if err := os.WriteFile(parentPath, []byte(joinLines(parentLines)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	assertChildModel := func(cid, want string) {
+		t.Helper()
+		ctx := &Context{Path: childTranscript(cid)}
+		// First check sender=system does not match.
+		one(t, a, `{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"[Message] sender=system content=ignore"}`, ctx)
+		if ctx.Model != "" {
+			t.Fatalf("sender=system should not resolve model, got %q", ctx.Model)
+		}
+		// Now parent message initializes child ctx.Model.
+		one(t, a, `{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T03:00:00Z sender=`+parentID+` priority=MESSAGE_PRIORITY_HIGH content=go\n</SYSTEM_MESSAGE>"}`, ctx)
+		recs := one(t, a, `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-29T03:00:01Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":50}`, ctx)
+		if len(recs) != 1 || recs[0].Model != want {
+			t.Fatalf("child %s model = %+v, want %q", cid, recs, want)
+		}
+	}
+
+	assertChildModel(cInheritPlan, "gemini-4-neon")
+	assertChildModel(cOmittedPlan, "gemini-4-neon")
+	assertChildModel(cFlash, "gemini-4-hydrogen")
+	assertChildModel(cParallelInherit, "gemini-4-neon")
+	assertChildModel(cInheritExec, "gemini-4-hydrogen")
+}
+
+func joinLines(lines []string) string {
+	out := ""
+	for _, l := range lines {
+		out += l + "\n"
+	}
+	return out
 }
 
 func TestKimiWireStatusUpdate(t *testing.T) {

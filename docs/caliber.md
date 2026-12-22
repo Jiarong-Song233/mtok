@@ -28,7 +28,7 @@ cost = input/1e6 * input_price
 |---|---|---|---|---|
 | Claude Code | `input_tokens` | `cache_read_input_tokens` | `cache_creation_input_tokens` | Anthropic 的 `input_tokens` 本身不含缓存 |
 | Codex | `input_tokens - cached_prompt_tokens` | `cached_prompt_tokens` | 日志未区分 | Codex 的 prompt 字段含缓存命中，mtok 折算到缓存读 |
-| Gemini / Antigravity | `input_tokens` | `cache_read_tokens` | 日志未区分 | 模型名来自 `Model Selection` 变更行 |
+| Gemini / Antigravity | `input_tokens` | `cache_read_tokens` | 日志未区分 | 模型名来自 `Model Selection` 变更行（`Orchestrator` 按规划/执行回合拆分；子 Agent 从父会话 `invoke_subagent` 继承或读取模型档位） |
 | Grok Build | `prompt_tokens - cached_prompt_tokens` | `cached_prompt_tokens` | 日志未区分 | 输出取 `completion_tokens` |
 | Kimi | `input_other` | `input_cache_read` | `input_cache_creation` | wire 日志不含逐请求模型名，用配置里的默认模型 |
 | ZCode | `inputTokens` | `cacheReadTokens` | `cacheWriteTokens` | 字段同名对应 |

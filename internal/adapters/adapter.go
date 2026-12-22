@@ -16,6 +16,8 @@ type Record struct {
 	Time       time.Time
 	Model      string // raw identifier; canonicalized later
 	Agent      string // "" means the adapter's own name
+	Project    string // cwd or project label when present in the log
+	Session    string // conversation/rollout id when present
 	Input      int64
 	Output     int64
 	CacheRead  int64
@@ -26,8 +28,10 @@ type Record struct {
 // announced in this file; a stateful adapter writes it back so an incremental
 // scan that starts mid-file still knows the model.
 type Context struct {
-	Path  string
-	Model string
+	Path    string
+	Model   string
+	Project string
+	Session string
 	// Seen lets an adapter deduplicate events inside one read (e.g. repeated
 	// message ids in Claude transcripts). It is reset per file per scan.
 	Seen map[string]struct{}
