@@ -16,7 +16,13 @@ import (
 
 // Version is bumped whenever State changes shape; an older file is discarded
 // and rebuilt from the logs.
-const Version = 5
+const Version = 6
+
+// BucketSeconds is the granularity of rolling rate buckets (5 minutes).
+const BucketSeconds int64 = 300
+
+// BucketRetention caps how much rolling bucket history stays in the snapshot.
+const BucketRetention = 7 * 24 * time.Hour
 
 // FileState records how far a log file has been consumed.
 type FileState struct {
@@ -96,6 +102,37 @@ func sessionKey(r SessionRow) string {
 	return r.Day + "\x1f" + r.Model + "\x1f" + r.Agent + "\x1f" + r.Project + "\x1f" + r.Session
 }
 
+// Bucket holds 5-minute rolled-up usage for recent rate and ETA forecasting.
+type Bucket struct {
+	TS         int64  `json:"ts"`
+	Model      string `json:"model"`
+	Agent      string `json:"agent"`
+	Source     string `json:"src,omitempty"`
+	Routed     bool   `json:"routed,omitempty"`
+	Input      int64  `json:"in"`
+	Output     int64  `json:"out"`
+	CacheRead  int64  `json:"cr"`
+	CacheWrite int64  `json:"cw"`
+	Calls      int64  `json:"n"`
+}
+
+// Total returns all tokens in the bucket.
+func (b Bucket) Total() int64 { return b.Input + b.Output + b.CacheRead + b.CacheWrite }
+
+// FromMagpie reports whether the bucket came from the proxy journal.
+func (b Bucket) FromMagpie() bool { return b.Source == SourceMagpie }
+
+func bucketKey(b Bucket) string {
+	key := fmt.Sprintf("%d\x1f%s\x1f%s", b.TS, b.Model, b.Agent)
+	if b.Source != "" {
+		key += "\x1f" + b.Source
+	}
+	if b.Routed {
+		key += "\x1froute"
+	}
+	return key
+}
+
 // State is the whole database. It stays small enough (kilobytes to a few MB)
 // that snapshot-rewrite is simpler and faster than a page-based engine.
 type State struct {
@@ -104,6 +141,7 @@ type State struct {
 	Files    map[string]FileState   `json:"files"`
 	Rows     map[string]*Row        `json:"rows"`
 	Sessions map[string]*SessionRow `json:"sessions,omitempty"`
+	Buckets  map[string]*Bucket     `json:"buckets,omitempty"`
 }
 
 // Store is a State plus its on-disk path.
@@ -124,6 +162,7 @@ func Open(path string) (*Store, error) {
 		Files:    map[string]FileState{},
 		Rows:     map[string]*Row{},
 		Sessions: map[string]*SessionRow{},
+		Buckets:  map[string]*Bucket{},
 	}
 	if err := s.lockFor(); err != nil {
 		return nil, err
@@ -162,6 +201,9 @@ func Open(path string) (*Store, error) {
 	if st.Sessions != nil {
 		s.state.Sessions = st.Sessions
 	}
+	if st.Buckets != nil {
+		s.state.Buckets = st.Buckets
+	}
 	if st.Meta != nil {
 		s.state.Meta = st.Meta
 	}
@@ -176,6 +218,7 @@ func (s *Store) corrupt() {
 		Files:    map[string]FileState{},
 		Rows:     map[string]*Row{},
 		Sessions: map[string]*SessionRow{},
+		Buckets:  map[string]*Bucket{},
 	}
 	s.dirty = true
 }
@@ -252,6 +295,7 @@ func (s *Store) Save() error {
 func (s *Store) Reset() {
 	s.state.Rows = map[string]*Row{}
 	s.state.Sessions = map[string]*SessionRow{}
+	s.state.Buckets = map[string]*Bucket{}
 	s.state.Files = map[string]FileState{}
 	s.state.Meta = map[string]string{}
 	s.dirty = true
@@ -383,6 +427,61 @@ func (s *Store) Rows() []Row {
 			return out[i].Model < out[j].Model
 		}
 		return out[i].Agent < out[j].Agent
+	})
+	return out
+}
+
+// AddBucket merges one 5-minute bucket into the rolling rate window.
+func (s *Store) AddBucket(b Bucket) {
+	if b.Input == 0 && b.Output == 0 && b.CacheRead == 0 && b.CacheWrite == 0 {
+		return
+	}
+	if s.state.Buckets == nil {
+		s.state.Buckets = map[string]*Bucket{}
+	}
+	k := bucketKey(b)
+	cur, ok := s.state.Buckets[k]
+	if !ok {
+		c := b
+		s.state.Buckets[k] = &c
+		s.dirty = true
+		return
+	}
+	cur.Input += b.Input
+	cur.Output += b.Output
+	cur.CacheRead += b.CacheRead
+	cur.CacheWrite += b.CacheWrite
+	cur.Calls += b.Calls
+	s.dirty = true
+}
+
+// PruneBuckets drops rolling buckets older than cutoff.
+func (s *Store) PruneBuckets(cutoff time.Time) int {
+	limit := cutoff.Unix()
+	n := 0
+	for k, b := range s.state.Buckets {
+		if b.TS < limit {
+			delete(s.state.Buckets, k)
+			n++
+		}
+	}
+	if n > 0 {
+		s.dirty = true
+	}
+	return n
+}
+
+// Buckets returns all retained rolling buckets sorted by timestamp ascending.
+func (s *Store) Buckets() []Bucket {
+	out := make([]Bucket, 0, len(s.state.Buckets))
+	for _, b := range s.state.Buckets {
+		out = append(out, *b)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TS != out[j].TS {
+			return out[i].TS < out[j].TS
+		}
+		return out[i].Model < out[j].Model
 	})
 	return out
 }

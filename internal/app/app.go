@@ -125,6 +125,10 @@ func Run(a Args) int {
 		return e.runStatusline(o)
 	case "export":
 		return e.runExport(o)
+	case "cache":
+		return e.runCache(o)
+	case "rate":
+		return e.runRate(o)
 	case "version":
 		fmt.Fprintf(a.Stdout, "mtok %s\n", a.Version)
 		return 0
@@ -580,6 +584,8 @@ func usage(w io.Writer, version string) {
 		"  命令",
 		"  mtok projects        按项目汇总（最费钱项目、缓存命中率）",
 		"  mtok sessions        按会话汇总（最贵会话、缓存命中率）",
+		"  mtok cache           缓存命中率、已省金额与低命中会话诊断",
+		"  mtok rate            使用速率（15m/1h/24h）、费用预测与额度 ETA",
 		"  mtok statusline      单行摘要（给 starship/tmux/shell 用）",
 		"  mtok export          导出用量（--csv / --prometheus）",
 		"  mtok quota           只看剩余额度（Codex 本地 + magpie）",

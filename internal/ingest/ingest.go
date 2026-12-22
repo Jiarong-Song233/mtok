@@ -71,6 +71,7 @@ type adapterOut struct {
 	stat     AdapterStat
 	rows     map[string]store.Row
 	sessions map[string]store.SessionRow
+	buckets  map[string]store.Bucket
 	files    map[string]store.FileState
 	seen     map[string]bool
 }
@@ -137,6 +138,9 @@ func Run(st *store.Store, ads []adapters.Adapter, norm *model.Normalizer, opt Op
 		for _, sr := range o.sessions {
 			st.AddSession(sr)
 		}
+		for _, b := range o.buckets {
+			st.AddBucket(b)
+		}
 		for p, fs := range o.files {
 			st.SetFileState(p, fs)
 			seen[p] = true
@@ -146,6 +150,7 @@ func Run(st *store.Store, ads []adapters.Adapter, norm *model.Normalizer, opt Op
 		}
 	}
 	res.Pruned = st.PruneFiles(seen)
+	st.PruneBuckets(time.Now().Add(-store.BucketRetention))
 	st.SetMeta("last_sync", time.Now().Format(time.RFC3339))
 	res.Elapsed = time.Since(start)
 	sort.Slice(res.Stats, func(i, j int) bool { return res.Stats[i].Name < res.Stats[j].Name })
@@ -157,6 +162,7 @@ func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, op
 	out := adapterOut{
 		rows:     map[string]store.Row{},
 		sessions: map[string]store.SessionRow{},
+		buckets:  map[string]store.Bucket{},
 		files:    map[string]store.FileState{},
 		seen:     map[string]bool{},
 	}
@@ -215,7 +221,7 @@ func scanAdapter(st *store.Store, a adapters.Adapter, norm *model.Normalizer, op
 				}
 			}
 			read, lines, recs, notime, err := readFile(path, offset, compressed, a, ctx, func(r adapters.Record) {
-				mergeRecord(out.rows, out.sessions, r, a, norm, models, src, routedOf(a, r.Model))
+				mergeRecord(out.rows, out.sessions, out.buckets, r, a, norm, models, src, routedOf(a, r.Model))
 			})
 			if err != nil {
 				out.stat.Errors++
@@ -305,7 +311,7 @@ func readFile(path string, offset int64, compressed bool, a adapters.Adapter, ct
 
 // mergeRecord canonicalizes the model, attributes the day in local time and
 // folds the record into the per-adapter aggregate.
-func mergeRecord(rows map[string]store.Row, sessions map[string]store.SessionRow, r adapters.Record, a adapters.Adapter, norm *model.Normalizer, models map[string]bool, src string, routed bool) {
+func mergeRecord(rows map[string]store.Row, sessions map[string]store.SessionRow, buckets map[string]store.Bucket, r adapters.Record, a adapters.Adapter, norm *model.Normalizer, models map[string]bool, src string, routed bool) {
 	if r.Input == 0 && r.Output == 0 && r.CacheRead == 0 && r.CacheWrite == 0 {
 		return
 	}
@@ -367,6 +373,37 @@ func mergeRecord(rows map[string]store.Row, sessions map[string]store.SessionRow
 			sr.Calls += prev.Calls
 		}
 		sessions[sk] = sr
+	}
+
+	if buckets != nil {
+		cutoff := time.Now().Add(-store.BucketRetention).Unix()
+		ts := (r.Time.Unix() / store.BucketSeconds) * store.BucketSeconds
+		if ts >= cutoff {
+			bk := fmt.Sprintf("%d\x1f%s\x1f%s\x1f%s", ts, name, agent, src)
+			if routed {
+				bk += "\x1froute"
+			}
+			b := store.Bucket{
+				TS:         ts,
+				Model:      name,
+				Agent:      agent,
+				Source:     src,
+				Routed:     routed,
+				Input:      r.Input,
+				Output:     r.Output,
+				CacheRead:  r.CacheRead,
+				CacheWrite: r.CacheWrite,
+				Calls:      1,
+			}
+			if prev, ok := buckets[bk]; ok {
+				b.Input += prev.Input
+				b.Output += prev.Output
+				b.CacheRead += prev.CacheRead
+				b.CacheWrite += prev.CacheWrite
+				b.Calls += prev.Calls
+			}
+			buckets[bk] = b
+		}
 	}
 }
 

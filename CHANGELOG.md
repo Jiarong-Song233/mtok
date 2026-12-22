@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.0 — 2026-12-22
+
+- Add `mtok rate` (with `--json`) backed by rolling 5-minute buckets retained for 7 days (`store.Version = 6`): reports 15m/1h/24h burn rates (`tok/min`, `$/h`), day/month spend projections, and 5h/7d quota depletion ETAs.
+- Add `mtok cache` (with `--json`) showing overall and per-model cache hit rate, realized USD savings, potential savings at a 90% hit rate, and a diagnosis list of high-input low-hit sessions.
+- Keep default `mtok` CLI fast and non-interactive as the primary interface.
+
 ## v0.4.0 — 2026-12-22
 
 - Add `mtok projects` and `mtok sessions` (with `--json`) to inspect cost, token totals, and cache hit rate by `cwd` project or session ID.

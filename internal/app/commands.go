@@ -170,3 +170,96 @@ func filterExportRows(rows []store.Row, sp span, excludeMagpie bool) []store.Row
 	}
 	return out
 }
+
+func (e *env) runCache(o options) int {
+	now := time.Now()
+	sp, err := resolveSpan(o, now)
+	if err != nil {
+		fmt.Fprintln(e.args.Stderr, "mtok: "+err.Error())
+		return 2
+	}
+	start := time.Now()
+	if !o.noSync {
+		if err := e.syncNow(o); err != nil {
+			fmt.Fprintln(e.args.Stderr, "mtok: 采集失败: "+err.Error())
+		}
+	}
+	aggOpt := agg.Options{
+		Since:         sp.since,
+		Until:         sp.until,
+		ExcludeMagpie: o.noMagpie || !e.set.Magpie,
+		Price:         e.priceFn(),
+	}
+	rep := agg.BuildCache(e.store.Rows(), e.store.Sessions(), aggOpt)
+	width := e.set.Width
+	if o.width > 0 {
+		width = o.width
+	}
+	top := e.set.Top
+	if o.top > 0 {
+		top = o.top
+	}
+	cur := e.set.Currency
+	if cur == "" || o.usd {
+		cur = "USD"
+	}
+	view := &render.View{
+		Label:    sp.label,
+		Span:     spanLabel(sp, e.store.Rows()),
+		Since:    sp.since,
+		Until:    sp.until,
+		Elapsed:  time.Since(start),
+		Now:      now,
+		Rate:     e.set.Rate,
+		Currency: cur,
+		Width:    width,
+		Top:      top,
+		Sync:     e.syncLine(o),
+		Color:    !o.noColor && e.args.IsTTY && os.Getenv("NO_COLOR") == "",
+	}
+	if o.json {
+		if err := render.RenderCacheJSON(e.args.Stdout, view, rep); err != nil {
+			fmt.Fprintln(e.args.Stderr, "mtok: "+err.Error())
+			return 1
+		}
+		return 0
+	}
+	view.RenderCache(e.args.Stdout, rep)
+	return 0
+}
+
+func (e *env) runRate(o options) int {
+	now := time.Now()
+	if !o.noSync {
+		if err := e.syncNow(o); err != nil {
+			fmt.Fprintln(e.args.Stderr, "mtok: 采集失败: "+err.Error())
+		}
+	}
+	quotas, _ := collectQuotas(e.paths, e.set, o.noMagpie)
+	rep := agg.BuildRate(e.store.Buckets(), e.store.Rows(), quotas, now, o.noMagpie || !e.set.Magpie, e.priceFn())
+	width := e.set.Width
+	if o.width > 0 {
+		width = o.width
+	}
+	cur := e.set.Currency
+	if cur == "" || o.usd {
+		cur = "USD"
+	}
+	view := &render.View{
+		Now:      now,
+		Rate:     e.set.Rate,
+		Currency: cur,
+		Width:    width,
+		Sync:     e.syncLine(o),
+		Color:    !o.noColor && e.args.IsTTY && os.Getenv("NO_COLOR") == "",
+	}
+	if o.json {
+		if err := render.RenderRateJSON(e.args.Stdout, view, rep); err != nil {
+			fmt.Fprintln(e.args.Stderr, "mtok: "+err.Error())
+			return 1
+		}
+		return 0
+	}
+	view.RenderRate(e.args.Stdout, rep)
+	return 0
+}
