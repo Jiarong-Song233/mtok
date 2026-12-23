@@ -93,11 +93,11 @@
   - 纯 Go 轻依赖（如 `bubbletea` + `lipgloss`，零 cgo），不作为默认入口。
   - 复用 `store` / `agg` / `quota` / `pricing`，提供 `Overview / Models / Projects / Sessions / Cache / Skills` 标签页。
   - Vim 键位：`j/k`、`gg/G`、`Ctrl+d/u`、`/` 模糊过滤、`s` 排序、`t` 切换时间窗、`Enter/l` 钻取、`Esc/h` 返回、`r/R` 刷新/重建、`:` 命令、`q` 退出。
-- **`v0.6.0` 节省 Token Skill 管理（CLI + TUI 联动）**：
-  - 扫描本机各 agent 的 skill/rules 目录（如 `~/.agents/skills/`、`~/.claude/skills/`、`AGENTS.md` 等），估算常驻 system prompt token 开销。
-  - 支持安全启停（移动/重命名而非删除，可一键还原）与调整事件记录（`events.jsonl`）。
-  - 对比变更前后 7 天的平均单次输入 token、缓存命中率和 `$/call`，验证真实省钱效果。
+- **`v0.6.0` 节省 Token Skill 管理（✅ 已完成 CLI）**：
+  - 扫描本机各 agent 的 skill 目录（`~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`、`~/.gemini/config/skills/`、`~/.config/opencode/skills/`），估算常驻 system prompt token 开销。
+  - 支持安全启停（移动到 `.disabled/` 而非删除，可一键还原）与调整事件记录（`events.jsonl`）。
   - CLI：`mtok skills list | audit | enable | disable`。
+  - 待补：变更前后 7 天真实省钱效果对比与 TUI 联动。
 
 ### Phase 3 — 团队与规模化（v1.0）
 - **多机汇总**：`mtok export --bundle` 生成脱敏快照，主控机 `mtok import` 只读合并；团队看板（本地静态 HTML 或可选服务）。

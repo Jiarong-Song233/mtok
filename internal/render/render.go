@@ -553,7 +553,7 @@ func SchemaJSON(w io.Writer) error {
 		ExitCodes     map[string]int `json:"exit_codes"`
 	}{
 		SchemaVersion: JSONSchemaVersion,
-		Commands:      []string{"report", "projects", "sessions", "cache", "rate", "statusline", "export", "quota", "doctor", "adapters", "config", "pricing", "schema", "version"},
+		Commands:      []string{"report", "projects", "sessions", "cache", "rate", "skills", "statusline", "export", "quota", "doctor", "adapters", "config", "pricing", "schema", "version"},
 		Report:        []string{"schema_version", "range", "since", "until", "totals", "group_by", "rows", "cost", "quotas", "budget", "meta"},
 		Quota:         []string{"provider", "name", "remaining", "detail", "source", "observed_at", "windows"},
 		Budget:        []string{"currency", "daily", "monthly", "ok", "note"},

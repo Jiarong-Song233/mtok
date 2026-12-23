@@ -132,7 +132,7 @@ func parse(argv []string) (options, error) {
 		lower := strings.ToLower(arg)
 		switch lower {
 		case "doctor", "adapters", "config", "pricing", "quota", "schema", "version", "help", "completion",
-			"projects", "project", "sessions", "session", "statusline", "export", "cache", "rate":
+			"projects", "project", "sessions", "session", "statusline", "export", "cache", "rate", "skills", "skill":
 			if o.cmd == "" {
 				o.cmd = lower
 			} else if o.rangeArg == "" {

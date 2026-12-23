@@ -102,6 +102,14 @@ func Run(a Args) int {
 		}
 		return runQuota(a, paths, set, o)
 	}
+	if o.cmd == "skills" || o.cmd == "skill" {
+		set, _, err := config.Load(paths)
+		if err != nil {
+			fmt.Fprintln(a.Stderr, "mtok: "+err.Error())
+			return 1
+		}
+		return runSkills(a, paths, set, o)
+	}
 
 	e, err := load(a, paths)
 	if err != nil {
@@ -586,6 +594,7 @@ func usage(w io.Writer, version string) {
 		"  mtok sessions        按会话汇总（最贵会话、缓存命中率）",
 		"  mtok cache           缓存命中率、已省金额与低命中会话诊断",
 		"  mtok rate            使用速率（15m/1h/24h）、费用预测与额度 ETA",
+		"  mtok skills          盘点 skill 常驻 token 开销与安全启停",
 		"  mtok statusline      单行摘要（给 starship/tmux/shell 用）",
 		"  mtok export          导出用量（--csv / --prometheus）",
 		"  mtok quota           只看剩余额度（Codex 本地 + magpie）",

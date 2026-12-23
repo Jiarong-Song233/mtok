@@ -82,6 +82,7 @@ mtok projects [range]    按项目汇总（最费钱项目、缓存命中率）
 mtok sessions [range]    按会话汇总（最贵会话、缓存命中率）
 mtok cache [range]       缓存命中率、已省金额与低命中会话诊断
 mtok rate                使用速率（15m/1h/24h）、费用预测与额度 ETA
+mtok skills [audit|enable|disable]  盘点 skill 常驻 token 开销与安全启停
 mtok statusline [range]  单行摘要（给 starship/tmux/shell 用）
 mtok export [range]      导出用量（--csv / --prometheus）
 mtok quota               只看剩余额度（Codex 本地 + T3 网关 + magpie）

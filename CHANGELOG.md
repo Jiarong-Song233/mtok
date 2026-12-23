@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.0 — 2026-12-23
+
+- Add `mtok skills` (`audit` / `list` / `enable <name>` / `disable <name>`, plus `--json`) to scan local agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.config/opencode/skills`), estimate standing system-prompt header token overhead and full `SKILL.md` size, and safely toggle skills via a sibling `.disabled/` folder with event logging to `~/.config/mtok/events.jsonl`.
+
 ## v0.5.0 — 2026-12-22
 
 - Add `mtok rate` (with `--json`) backed by rolling 5-minute buckets retained for 7 days (`store.Version = 6`): reports 15m/1h/24h burn rates (`tok/min`, `$/h`), day/month spend projections, and 5h/7d quota depletion ETAs.
